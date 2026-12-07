@@ -36,6 +36,12 @@ class XinConfiguratorTest(util.NginxTest):
         self.mock_notify = patch.start()
         self.addCleanup(patch.stop)
 
+        # The fixture's own TLS servers carry no options file; the policy
+        # check has its own tests (ListenerTlsPolicyTest).
+        patch = mock.patch.object(configurator.XinConfigurator, '_check_listener_tls_policy')
+        patch.start()
+        self.addCleanup(patch.stop)
+
     @mock.patch("certbot_xin._internal.configurator.util.exe_exists")
     def test_prepare_no_install(self, mock_exe_exists):
         mock_exe_exists.return_value = False
@@ -927,6 +933,45 @@ class XinConfiguratorTest(util.NginxTest):
         assert http[3].names == {'*.both.com'}
         assert https[0].names == {'ssl.both.com'}
         assert https[1].names == {'*.both.com'}
+
+
+class ListenerTlsPolicyTest(util.NginxTest):
+    """Xin refuses a server on a shared TLS listener whose ssl_* differ from
+    the listener's default server, so the plugin must not write one."""
+
+    def setUp(self):
+        super().setUp()
+
+        self.config = self.get_nginx_configurator(
+            self.config_path, self.config_dir, self.work_dir, self.logs_dir)
+        patch = mock.patch('certbot_xin._internal.configurator.display_util.notify')
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def _add_default_server(self, body):
+        path = os.path.join(self.config_path, "sites-enabled", "catch-all")
+        with open(path, "w") as site:
+            site.write("server { listen 5001 ssl default_server; %s }\n" % body)
+        self.config.parser.load()
+
+    def test_a_default_server_without_the_options_refuses_the_new_server(self):
+        self._add_default_server("ssl_reject_handshake on;")
+        with pytest.raises(errors.PluginError) as raised:
+            self.config.choose_vhosts("ipv6.com")
+        message = str(raised.value)
+        assert self.config.mod_ssl_conf in message
+        assert "catch-all" in message
+        assert "default server of port 5001" in message
+
+    def test_a_default_server_with_the_options_accepts_the_new_server(self):
+        self._add_default_server("include %s;" % self.config.mod_ssl_conf)
+        vhosts = self.config.choose_vhosts("ipv6.com")
+        assert vhosts[0].ssl
+
+    def test_a_listener_nobody_else_uses_is_unconstrained(self):
+        self.config.config.https_port = 5099
+        vhosts = self.config.choose_vhosts("ipv6.com")
+        assert vhosts[0].ssl
 
 
 class InstallSslOptionsConfTest(util.NginxTest):

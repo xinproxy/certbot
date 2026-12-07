@@ -739,6 +739,8 @@ class XinConfigurator(common.Configurator):
         # no addresses should have ssl turned on here
         assert not vhost.ssl
 
+        self._check_listener_tls_policy(vhost)
+
         addrs_to_insert: List[obj.Addr] = [
             obj.Addr.fromstring(f'{addr.get_addr()}:{https_port} ssl')
             for addr in vhost.addrs
@@ -798,6 +800,56 @@ class XinConfigurator(common.Configurator):
 
         self.parser.add_server_directives(
             vhost, ssl_block)
+
+    def _check_listener_tls_policy(self, vhost: obj.VirtualHost) -> None:
+        """Refuse to give ``vhost`` TLS options its listener would not honour.
+
+        Xin negotiates TLS once per listener with the settings of the
+        listener's default server (the one marked ``default_server``, else the
+        first), and refuses to load a configuration where another server on
+        that listener sets ``ssl_*`` differently. The options file this plugin
+        includes into ``vhost`` sets them, so the listener's default server has
+        to carry the same file.
+
+        :raises errors.PluginError: When that server does not include it.
+        """
+        https_port = str(self.config.https_port)
+        http_port = str(self.config.http01_port)
+        if vhost.addrs:
+            targets = [obj.Addr.fromstring(f'{addr.get_addr()}:{https_port}')
+                       for addr in vhost.addrs if addr.get_port() == http_port]
+        else:
+            targets = []
+        if not targets:
+            targets = [obj.Addr.fromstring(https_port), obj.Addr.fromstring(f'[::]:{https_port}')]
+        wanted = {target.normalized_tuple() for target in targets}
+
+        reference = None
+        for other in self.parser.get_vhosts():
+            if other.filep == vhost.filep and other.path == vhost.path:
+                continue
+            shared = [addr for addr in other.addrs if addr.normalized_tuple() in wanted]
+            if not shared:
+                continue
+            if reference is None or (any(a.default for a in shared)
+                                     and not any(a.default for a in reference[1])):
+                reference = (other, shared)
+        if reference is None:
+            return
+        other = reference[0]
+        mod_ssl_conf = self.mod_ssl_conf
+        for directive in other.raw:
+            if (len(directive) >= 2 and directive[0] == 'include'
+                    and self.parser.abs_path(directive[1]) == mod_ssl_conf):
+                return
+        raise errors.PluginError(
+            "Xin serves one TLS policy per listener, taken from the listener's "
+            "default server, and refuses to load a server that sets ssl_protocols, "
+            "ssl_ciphers or the other ssl_* options differently. The server for %s "
+            "would include %s, but the default server of port %s (%s, names: %s) "
+            "does not. Add 'include %s;' to that server and run Certbot again." %
+            (", ".join(sorted(vhost.names)) or vhost.filep, mod_ssl_conf, https_port,
+             other.filep, ", ".join(sorted(other.names)) or "none", mod_ssl_conf))
 
     ##################################
     # enhancement methods (Installer)
