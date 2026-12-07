@@ -4,6 +4,7 @@ import glob
 import re
 import shutil
 import sys
+import tempfile
 from typing import List
 
 import pytest
@@ -46,10 +47,12 @@ class NginxParserTest(util.NginxTest):
         nparser = parser.NginxParser(self.config_path + os.path.sep)
         assert nparser.root == self.config_path
 
-    def test_nginx_conf_is_not_a_fallback(self, tmp_path):
-        (tmp_path / "nginx.conf").write_text("events {}\n")
-        with pytest.raises(errors.NoInstallationError, match="xin.conf"):
-            parser.NginxParser(str(tmp_path))
+    def test_nginx_conf_is_not_a_fallback(self):
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "nginx.conf"), "w") as conf:
+                conf.write("events {}\n")
+            with pytest.raises(errors.NoInstallationError, match="xin.conf"):
+                parser.NginxParser(root)
 
     def test_load(self):
         """Test recursive conf file parsing.
